@@ -1,6 +1,6 @@
 
 import React, { useState, useRef, useEffect } from 'react';
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, GenerateContentResponse } from "@google/genai";
 import { Language } from '../types';
 import { SparklesIcon } from './Icons';
 
@@ -17,155 +17,121 @@ interface Props {
 const AIChat: React.FC<Props> = ({ lang, timings }) => {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [isTyping, setIsTyping] = useState(false);
   const [isListening, setIsListening] = useState(false);
   
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const isAr = lang === 'ar';
 
-  // التمرير التلقائي لآخر رسالة
-  const scrollToBottom = () => {
-    if (messagesEndRef.current) {
-      messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  };
-
-  // تمرير عند كل تحديث للرسائل
   useEffect(() => {
-    scrollToBottom();
-  }, [messages, loading]);
-
-  const startVoiceAssistant = () => {
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      alert(isAr ? "متصفحك لا يدعم التعرف على الصوت." : "Speech recognition is not supported.");
-      return;
-    }
-
-    const recognition = new SpeechRecognition();
-    recognition.lang = isAr ? 'ar-SA' : 'en-US';
-    recognition.onstart = () => setIsListening(true);
-    recognition.onend = () => setIsListening(false);
-    recognition.onresult = (event: any) => {
-      const transcript = event.results[0][0].transcript;
-      if (transcript) {
-        setInput(transcript);
-        sendMessage(transcript);
-      }
-    };
-    recognition.start();
-  };
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, isTyping]);
 
   const sendMessage = async (textOverride?: string) => {
     const textToSend = (textOverride || input).trim();
-    if (!textToSend || loading) return;
+    if (!textToSend || isTyping) return;
     
-    // إضافة الرسالة فوراً وتصفير الإدخال
-    const newUserMsg: Message = { role: 'user', text: textToSend };
-    setMessages(prev => [...prev, newUserMsg]);
+    setMessages(prev => [...prev, { role: 'user', text: textToSend }]);
     setInput('');
-    setLoading(true);
+    setIsTyping(true);
 
     try {
-      // إنشاء نسخة جديدة من المحرك لضمان استخدام المفتاح الصحيح
       const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
-      const response = await ai.models.generateContent({
+      const chat = ai.chats.create({
         model: 'gemini-3-flash-preview',
-        contents: textToSend,
         config: {
-          systemInstruction: `أنت "نبض AI"، مساعد إسلامي ذكي. 
-          التطبيق: نبض (Nabd). 
-          اللغة: ${isAr ? 'العربية' : 'English'}.
-          المهمة: مساعدة المستخدم في أمور دينه ودنياه بوقار وأدب.`,
-          temperature: 0.7,
-        }
+          systemInstruction: `أنت "نبض AI"، مساعد إسلامي ذكي رفيق للمستخدم. 
+          اجعل ردودك قصيرة، ملهمة، ودقيقة شرعياً. 
+          اللغة: ${isAr ? 'العربية' : 'English'}.`,
+        },
       });
 
-      const aiText = response.text || (isAr ? "عذراً، لم أتمكن من الرد." : "Sorry, I couldn't respond.");
-      setMessages(prev => [...prev, { role: 'ai', text: aiText }]);
+      const responseStream = await chat.sendMessageStream({ message: textToSend });
+      let fullResponse = '';
+      
+      // إضافة رسالة فارغة للذكاء الاصطناعي ليتم تحديثها
+      setMessages(prev => [...prev, { role: 'ai', text: '' }]);
+
+      for await (const chunk of responseStream) {
+        const chunkText = (chunk as GenerateContentResponse).text || '';
+        fullResponse += chunkText;
+        setMessages(prev => {
+          const newMessages = [...prev];
+          newMessages[newMessages.length - 1].text = fullResponse;
+          return newMessages;
+        });
+      }
     } catch (err) {
       console.error("Gemini Error:", err);
-      setMessages(prev => [...prev, { role: 'ai', text: isAr ? "حدث خطأ في الاتصال بالمساعد." : "Connection error with AI." }]);
+      setMessages(prev => [...prev, { role: 'ai', text: isAr ? "عذراً، حدث خطأ." : "Sorry, an error occurred." }]);
     } finally {
-      setLoading(false);
+      setIsTyping(false);
     }
   };
 
+  const startVoice = () => {
+    const Recognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!Recognition) return;
+    const rec = new Recognition();
+    rec.lang = isAr ? 'ar-SA' : 'en-US';
+    rec.onstart = () => setIsListening(true);
+    rec.onend = () => setIsListening(false);
+    rec.onresult = (e: any) => {
+      const t = e.results[0][0].transcript;
+      setInput(t);
+      sendMessage(t);
+    };
+    rec.start();
+  };
+
   return (
-    <div className="flex flex-col flex-1 min-h-0 bg-transparent">
-      {/* رأس المحادثة */}
-      <div className="text-center pb-4 border-b border-white/5 mb-4">
+    <div className="flex flex-col h-[65vh] page-transition">
+      <div className="text-center pb-4 mb-4 border-b border-white/5">
         <h2 className="text-xl font-bold text-white flex items-center justify-center gap-2">
           <SparklesIcon className="w-5 h-5 text-gold-primary" />
-          {isAr ? 'مساعد نبض الذكي' : 'Nabd AI Assistant'}
+          {isAr ? 'مساعد نبض' : 'Nabd Assistant'}
         </h2>
       </div>
 
-      {/* منطقة الرسائل - تأكد من أنها تأخذ كل المساحة المتاحة */}
-      <div className="flex-1 overflow-y-auto px-1 space-y-4 mb-4 scrollbar-hide">
+      <div className="flex-1 overflow-y-auto space-y-4 px-1 scrollbar-hide pb-4">
         {messages.length === 0 && (
           <div className="h-full flex flex-col items-center justify-center text-center opacity-30 py-10">
-            <SparklesIcon className="w-10 h-10 text-gold-primary mb-4" />
-            <p className="text-xs font-bold whitespace-pre-line">
-              {isAr ? 'كيف يمكنني مساعدتك اليوم؟\nاسأل عن الفقه، القرآن، أو الأذكار.' : 'How can I help you today?\nAsk about Fiqh, Quran, or Athkar.'}
+            <SparklesIcon className="w-12 h-12 text-gold-primary mb-4 animate-pulse" />
+            <p className="text-xs font-bold leading-loose">
+              {isAr ? 'أهلاً بك في نبض الذكي\nكيف يمكنني مساعدتك اليوم؟' : 'Welcome to Nabd AI\nHow can I help you today?'}
             </p>
           </div>
         )}
 
         {messages.map((m, i) => (
-          <div 
-            key={i} 
-            className={`flex w-full ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
-          >
-            <div className={`max-w-[85%] px-5 py-3.5 rounded-[24px] text-sm shadow-sm ${
-              m.role === 'user' 
-                ? 'bg-gold-primary text-[#011612] font-bold rounded-br-none' 
-                : 'glass text-white rounded-bl-none border-white/10'
+          <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'} animate-in slide-in-from-bottom-2`}>
+            <div className={`max-w-[85%] px-5 py-3 rounded-2xl text-sm leading-relaxed ${
+              m.role === 'user' ? 'bg-gold-primary text-[#011612] font-bold rounded-br-none' : 'glass border-white/10 text-white rounded-bl-none'
             }`}>
-              {m.text}
+              {m.text || (m.role === 'ai' && <div className="flex gap-1 py-1"><div className="w-1 h-1 bg-gold-primary rounded-full animate-bounce"></div><div className="w-1 h-1 bg-gold-primary rounded-full animate-bounce [animation-delay:0.2s]"></div><div className="w-1 h-1 bg-gold-primary rounded-full animate-bounce [animation-delay:0.4s]"></div></div>)}
             </div>
           </div>
         ))}
-
-        {loading && (
-          <div className="flex justify-start">
-            <div className="glass px-5 py-3.5 rounded-[24px] rounded-tl-none border-white/10 flex gap-1.5 items-center">
-              <div className="w-1.5 h-1.5 bg-gold-primary rounded-full animate-bounce"></div>
-              <div className="w-1.5 h-1.5 bg-gold-primary rounded-full animate-bounce [animation-delay:0.2s]"></div>
-              <div className="w-1.5 h-1.5 bg-gold-primary rounded-full animate-bounce [animation-delay:0.4s]"></div>
-            </div>
-          </div>
-        )}
-        <div ref={messagesEndRef} className="h-2" />
+        <div ref={messagesEndRef} />
       </div>
 
-      {/* حقل الإدخال الثابت في الأسفل */}
-      <div className="flex gap-2 items-center bg-transparent pt-2">
-        <button 
-          onClick={startVoiceAssistant}
-          className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all ${isListening ? 'bg-red-500 shadow-lg animate-pulse' : 'glass border-white/10 text-gold-primary'}`}
-        >
-          <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-            <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/>
-          </svg>
+      <div className="flex gap-2 pt-4 items-center">
+        <button onClick={startVoice} className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all ${isListening ? 'bg-red-500 animate-pulse' : 'glass border-white/10 text-gold-primary'}`}>
+          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2.5"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
         </button>
         <div className="relative flex-1">
           <input 
-            type="text"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
-            placeholder={isAr ? "اكتب هنا..." : "Type here..."}
-            className="w-full h-12 px-5 pr-12 glass rounded-2xl border-white/10 outline-none text-white text-sm focus:border-gold-primary/30"
+            type="text" value={input} 
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && sendMessage()}
+            placeholder={isAr ? "اسأل نبض..." : "Ask Nabd..."}
+            className="w-full h-12 px-5 pr-12 glass rounded-2xl border-white/10 outline-none text-white text-sm focus:border-gold-primary/40"
           />
           <button 
-            onClick={() => sendMessage()}
-            disabled={!input.trim() || loading}
-            className={`absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl flex items-center justify-center transition-all ${!input.trim() || loading ? 'opacity-20 text-white' : 'bg-gold-primary text-[#011612] shadow-md active:scale-95'}`}
+            onClick={() => sendMessage()} disabled={!input.trim() || isTyping}
+            className={`absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-xl flex items-center justify-center transition-all ${!input.trim() ? 'opacity-20' : 'bg-gold-primary text-[#011612] shadow-lg active:scale-95'}`}
           >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3">
-              <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />
-            </svg>
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="3"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" /></svg>
           </button>
         </div>
       </div>
