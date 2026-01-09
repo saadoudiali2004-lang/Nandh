@@ -1,0 +1,8 @@
+{
+  "name": "Copy of Nabd App - نبض",
+  "description": "A high-end, professional Islamic prayer companion featuring precise timings, Qibla compass, and modern spiritual UI.",
+  "requestFramePermissions": [
+    "geolocation",
+    "microphone"
+  ]
+}
